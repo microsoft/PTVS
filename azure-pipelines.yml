@@ -159,6 +159,11 @@ extends:
     settings:
       networkIsolationPolicy: DefaultDeny
       skipBuildTagsForGitHubPullRequests: true
+    sdl:
+      eslint:
+        # Guardian installs ESLint with the first npm on PATH. Select Node 24 so the SDL sources job doesn't
+        # fall back to the image's legacy system npm, which can't authenticate to Guardian's internal npm feed.
+        nodeVersion: '24.x'
     stages:
       - stage: build
         displayName: Build
