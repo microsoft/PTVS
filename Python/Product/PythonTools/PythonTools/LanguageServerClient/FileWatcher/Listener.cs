@@ -251,12 +251,16 @@ namespace Microsoft.PythonTools.LanguageServerClient.FileWatcher {
             return IsRelativePathUnderRoot(relativePath);
         }
 
-        private static bool IsFileUnderRoot(string path, string root) {
+        internal static bool IsFileUnderRoot(string path, string root) {
             if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(root)) {
                 return false;
             }
 
-            return IsRelativePathUnderRoot(PathUtils.GetRelativeFilePath(root, path));
+            // An empty relative path is the root itself, not a file under it. FileSystemWatcher reports
+            // the watched directory this way for an unpaired rename (null Name or OldName), and
+            // InMemoryDirectoryInfo throws ArgumentOutOfRangeException when a file equals its root.
+            var relativePath = PathUtils.GetRelativeFilePath(root, path);
+            return !string.IsNullOrEmpty(relativePath) && IsRelativePathUnderRoot(relativePath);
         }
 
         private static bool IsRelativePathUnderRoot(string relativePath) {
@@ -294,7 +298,12 @@ namespace Microsoft.PythonTools.LanguageServerClient.FileWatcher {
         }
 
         private async void OnFileChanged_Sync(object sender, System.IO.FileSystemEventArgs e) {
-            await OnFileChanged(sender, e);
+            // An exception escaping this async void FileSystemWatcher handler would crash VS.
+            try {
+                await OnFileChanged(sender, e);
+            } catch (Exception ex) when (!ex.IsCriticalException()) {
+                Trace.TraceError("Unable to process file change for '{0}': {1}", e.FullPath, ex);
+            }
         }
         private async Task OnFileChanged(object sender, System.IO.FileSystemEventArgs e) {
 
