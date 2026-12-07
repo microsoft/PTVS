@@ -96,6 +96,10 @@ variables:
     value: false
   - name: TrackFileAccess
     value: false
+  # VSEng-MicroBuildVSStable agents (5.283+) ship only Node 24. Run tasks that still declare only
+  # Node 20 or older handlers on Node 24 instead of failing, e.g. ManifestGeneratorTask@0 (SBOM).
+  - name: AGENT_RESTRICT_EOL_NODE_VERSIONS
+    value: true
   - ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
     - name: Packaging.EnableSBOMSigning
       value: false

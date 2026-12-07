@@ -91,10 +91,10 @@ extends:
 
             # Update node
             # See https://docs.microsoft.com/en-us/azure/devops/pipelines/tasks/tool/node-js?view=azure-devops
-            - task: NodeTool@0
+            - task: UseNode@1
               displayName: Update node
               inputs:
-                versionSpec: '14.x'
+                version: '14.x'
 
             - task: UsePythonVersion@0
               displayName: 'Use Python 3.x'

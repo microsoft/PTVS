@@ -316,11 +316,11 @@ jobs:
   # the unresolved-macro fingerprint `$(COPILOT_PAT)` left behind when
   # the variable group is unlinked.
 
-  - task: NodeTool@0
+  - task: UseNode@1
     displayName: 'Install Node.js 22 (for Copilot CLI)'
     condition: and(succeeded(), eq(lower(variables['RUN_ANALYZE']), 'true'), ne(variables['issueNumber'], ''))
     inputs:
-      versionSpec: '22.x'
+      version: '22.x'
 
   - task: PowerShell@2
     displayName: 'Install GitHub Copilot CLI'
