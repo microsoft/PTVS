@@ -26,7 +26,11 @@ namespace Microsoft.PythonTools.Debugger.Concord.Proxies.Structs {
     /// <summary>
     /// In Python 3.7, many global variables were combined into the _PyRuntime struct.
     /// </summary>
-    [StructProxy(MinVersion = PythonLanguageVersion.V39, StructName = "_PyRuntimeState")]
+    /// <remarks>
+    /// Resolved by its struct tag rather than the <c>_PyRuntimeState</c> typedef. Since 3.14 the typedef
+    /// is only a forward declaration, and python.org's release PDBs don't contain it.
+    /// </remarks>
+    [StructProxy(MinVersion = PythonLanguageVersion.V39, StructName = "pyruntimestate")]
     internal class PyRuntimeState : StructProxy {
         private class Fields {
             public StructField<BoolProxy> core_initialized;

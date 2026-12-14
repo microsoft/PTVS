@@ -182,6 +182,7 @@
     </EmbeddedResource>
     <Compile Include="LspDiffTextEditFactoryTests.cs" />
     <Compile Include="LanguageServerSettingsTests.cs" />
+    <Compile Include="FileWatcherListenerTests.cs" />
     <Compile Include="ProtocolJsonSerializationTests.cs" Condition="'$(VSTarget)' == '18.0'" />
     <Compile Include="BuildTasksTests.cs" />
     <None Include="CodeCellTests.cs" />
