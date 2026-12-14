@@ -423,9 +423,11 @@ namespace Microsoft.PythonTools.LanguageServerClient {
 
             try {
 #if DEV18_OR_LATER
-                var result = await rpc.InvokeWithParameterObjectAsync<JsonElement>(
-                    request, JsonSerializer.SerializeToElement(parameters, ProtocolJsonSerialization.Options), t).ConfigureAwait(false);
-                if (result.ValueKind == JsonValueKind.Null) {
+                var payload = parameters == null
+                    ? null
+                    : (object)JsonSerializer.SerializeToElement(parameters, ProtocolJsonSerialization.Options);
+                var result = await rpc.InvokeWithParameterObjectAsync<JsonElement>(request, payload, t).ConfigureAwait(false);
+                if (result.ValueKind == JsonValueKind.Null || result.ValueKind == JsonValueKind.Undefined) {
                     return null;
                 }
                 return typeof(R) == typeof(object)
@@ -453,8 +455,10 @@ namespace Microsoft.PythonTools.LanguageServerClient {
 
             try {
 #if DEV18_OR_LATER
-                await rpc.NotifyWithParameterObjectAsync(
-                    request, JsonSerializer.SerializeToElement(parameters, ProtocolJsonSerialization.Options)).ConfigureAwait(false);
+                var payload = parameters == null
+                    ? null
+                    : (object)JsonSerializer.SerializeToElement(parameters, ProtocolJsonSerialization.Options);
+                await rpc.NotifyWithParameterObjectAsync(request, payload).ConfigureAwait(false);
 #else
                 await rpc.NotifyWithParameterObjectAsync(request, parameters).ConfigureAwait(false);
 #endif
@@ -815,7 +819,7 @@ namespace Microsoft.PythonTools.LanguageServerClient {
 
                         }
                     }
-                } catch (InvalidOperationException ex) {
+                } catch (Exception ex) when (!ex.IsCriticalException()) {
                     Trace.TraceWarning("Unable to transform an outgoing Pylance message: {0}", ex);
                 }
             }

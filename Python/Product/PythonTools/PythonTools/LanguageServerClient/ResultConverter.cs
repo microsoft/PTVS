@@ -15,12 +15,8 @@ namespace Microsoft.PythonTools.LanguageServerClient {
     internal static class ResultConverter {
         internal static object[] ConvertResult(object result) {
 #if DEV18_OR_LATER
-            if (result == null) {
-                return Array.Empty<object>();
-            }
-
             if (result is not JsonElement json) {
-                throw new ArgumentException("Expected a JSON result.", nameof(result));
+                return Array.Empty<object>();
             }
 
             if (json.ValueKind == JsonValueKind.Array) {

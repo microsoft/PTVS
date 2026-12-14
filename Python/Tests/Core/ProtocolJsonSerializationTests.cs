@@ -249,16 +249,41 @@ namespace PythonToolsTests {
         }
 
         [TestMethod, Priority(0)]
-        public void RelativeGlobPatternsRejectMalformedJsonExplicitly() {
+        public void RelativeGlobPatternsIgnoreMalformedEntriesWithoutDroppingValidWatchers() {
             foreach (var json in new[] {
                 """{"pattern":"*.py"}""",
                 """{"baseUri":42,"pattern":"*.py"}""",
                 """{"baseUri":"relative/path","pattern":"*.py"}""",
-                """{"baseUri":"file:///C:/root/","pattern":42}"""
+                """{"baseUri":"file:///C:/root/","pattern":42}""",
+                "\"\""
             }) {
-                TestUtilities.AssertUtil.Throws<JsonException>(() =>
-                    JsonSerializer.Deserialize<GlobPattern>(json, ProtocolJsonSerialization.Options));
+                Assert.IsNull(JsonSerializer.Deserialize<GlobPattern>(json, ProtocolJsonSerialization.Options));
             }
+
+            using var services = new ServiceContainer();
+            using var context = new JoinableTaskContext();
+            var target = new PythonLanguageClientCustomTarget(services, context);
+            DidChangeWatchedFilesRegistrationOptions registration = null;
+            target.WatchedFilesRegistered += (_, options) => registration = options;
+            using var mixed = JsonDocument.Parse("""
+                {"registrations":[{"id":"watch","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[
+                    {"globPattern":{"baseUri":"relative/path","pattern":"*.py"}},
+                    {"globPattern":"**/*.py"}
+                ]}}]}
+                """);
+            target.OnRegisterCapability(mixed.RootElement);
+            Assert.IsNotNull(registration);
+            Assert.AreEqual(2, registration.Watchers.Length);
+            Assert.IsNull(registration.Watchers[0].GlobPattern);
+            Assert.AreEqual("**/*.py", registration.Watchers[1].GlobPattern.Pattern);
+
+            // Malformed top-level registerOptions should be logged and ignored rather than failing the RPC callback.
+            registration = null;
+            using var malformed = JsonDocument.Parse("""
+                {"registrations":[{"id":"watch-bad","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":"invalid"}}]}
+                """);
+            target.OnRegisterCapability(malformed.RootElement);
+            Assert.IsNull(registration);
         }
 
         [TestMethod, Priority(0)]
@@ -267,6 +292,7 @@ namespace PythonToolsTests {
                 using var document = JsonDocument.Parse(json);
                 Assert.AreEqual(0, ResultConverter.ConvertResult(document.RootElement).Length);
             }
+            Assert.AreEqual(0, ResultConverter.ConvertResult(Array.Empty<LSP.CompletionItem>()).Length);
             using var empty = JsonDocument.Parse("""{"isIncomplete":false,"items":[]}""");
             var list = (LSP.CompletionList[])ResultConverter.ConvertResult(empty.RootElement);
             Assert.AreEqual(0, list[0].Items.Length);
@@ -332,30 +358,32 @@ namespace PythonToolsTests {
                 await serverRpc.InvokeWithParameterObjectAsync<object>(
                     "client/unregisterCapability", unregistration.RootElement, timeout.Token);
             } finally {
-                if (File.Exists(filePath)) {
-                    File.Delete(filePath);
+                if (Directory.Exists(directory)) {
+                    Directory.Delete(directory, recursive: true);
                 }
-                Directory.Delete(directory);
             }
         }
 
         [TestMethod, Priority(0)]
         public void InitializeStreamKeepsUtf8FramingAndFollowingMessages() {
+            var preamble = MessageParser.Serialize(JsonNode.Parse("""{"jsonrpc":"2.0","id":0,"result":true}""").AsObject()).bytes;
             var message = """{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":2,"unknown":"\u03bb"}}}""".Replace("\\u03bb", "\u03bb");
             var frame = Encoding.UTF8.GetBytes($"Content-Length: {Encoding.UTF8.GetByteCount(message)}\r\n\r\n{message}");
             var following = MessageParser.Serialize(JsonNode.Parse("""{"method":"test","params":{"text":"\u03bb"}}""").AsObject()).bytes;
-            using var input = new MemoryStream(frame.Concat(following).ToArray());
+            using var input = new MemoryStream(preamble.Concat(frame).Concat(following).ToArray());
             using var stream = new PylanceInitializeResponseStream(input);
             using var output = new MemoryStream();
             stream.CopyTo(output, 7);
             var bytes = output.ToArray();
-            var normalized = MessageParser.Deserialize(new StreamData { bytes = bytes, count = bytes.Length });
+            CollectionAssert.AreEqual(preamble, bytes.Take(preamble.Length).ToArray());
+            var afterPreamble = bytes.Skip(preamble.Length).ToArray();
+            var normalized = MessageParser.Deserialize(new StreamData { bytes = afterPreamble, count = afterPreamble.Length });
             Assert.AreEqual(2, normalized["result"]["capabilities"]["textDocumentSync"]["change"].GetValue<int>());
             Assert.AreEqual("\u03bb", normalized["result"]["capabilities"]["unknown"].GetValue<string>());
-            CollectionAssert.AreEqual(following, bytes.Skip(bytes.Length - following.Length).ToArray());
-            var headerEnd = Encoding.UTF8.GetString(bytes).IndexOf("\r\n\r\n", StringComparison.Ordinal);
-            var contentLength = int.Parse(Encoding.ASCII.GetString(bytes, 16, headerEnd - 16));
-            Assert.AreEqual(bytes.Length - following.Length - headerEnd - 4, contentLength);
+            CollectionAssert.AreEqual(following, afterPreamble.Skip(afterPreamble.Length - following.Length).ToArray());
+            var headerEnd = Encoding.UTF8.GetString(afterPreamble).IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            var contentLength = int.Parse(Encoding.ASCII.GetString(afterPreamble, 16, headerEnd - 16));
+            Assert.AreEqual(afterPreamble.Length - following.Length - headerEnd - 4, contentLength);
         }
 
         [TestMethod, Priority(0)]
@@ -365,16 +393,25 @@ namespace PythonToolsTests {
             layer.Properties[typeof(ITextSnapshot)] = buffer.CurrentSnapshot;
             using var opened = JsonDocument.Parse("""{"textDocument":{"uri":"file:///C:/test.py","version":1}}""");
             layer.HandleNotificationAsync("textDocument/didOpen", opened, _ => Task.CompletedTask).GetAwaiter().GetResult();
+            // Positional/malformed params on unrelated or lifecycle messages must not throw.
+            layer.TrackDocumentMessage(JsonNode.Parse("""{"method":"workspace/executeCommand","params":["arg",1]}""").AsObject());
+            layer.TrackDocumentMessage(JsonNode.Parse("""{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///C:/test.py","version":3.5}}}""").AsObject());
             layer.TrackDocumentMessage(JsonNode.Parse("""{"method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///C:/test.py","version":3}}}""").AsObject());
             using var edit = JsonDocument.Parse("""
                 {"label":"edit","edit":{"changes":{"file:///C:/test.py":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"newText":"x","unknown":true}]}}}
                 """);
-            layer.HandleNotificationAsync("workspace/applyEdit", edit, async normalized => {
-                await Task.Yield();
-                var textEdit = normalized.RootElement.GetProperty("edit").GetProperty("changes").GetProperty("file:///C:/test.py")[0];
+            // Mirror VS's RemoteLanguageTarget forwarder: capture the document and read/dispose it after HandleNotificationAsync returns.
+            JsonDocument forwarded = null;
+            layer.HandleNotificationAsync("workspace/applyEdit", edit, normalized => {
+                forwarded = normalized;
+                return Task.CompletedTask;
+            }).GetAwaiter().GetResult();
+            Assert.IsNotNull(forwarded);
+            using (forwarded) {
+                var textEdit = forwarded.RootElement.GetProperty("edit").GetProperty("changes").GetProperty("file:///C:/test.py")[0];
                 Assert.AreEqual(3, textEdit.GetProperty("range").GetProperty("end").GetProperty("character").GetInt32());
                 Assert.IsTrue(textEdit.GetProperty("unknown").GetBoolean());
-            }).GetAwaiter().GetResult();
+            }
             Assert.AreEqual(4, edit.RootElement.GetProperty("edit").GetProperty("changes").GetProperty("file:///C:/test.py")[0].GetProperty("range").GetProperty("end").GetProperty("character").GetInt32());
             using var diagnostics = JsonDocument.Parse("""{"uri":"file:///C:/test.py","version":2}""");
             var sent = false;

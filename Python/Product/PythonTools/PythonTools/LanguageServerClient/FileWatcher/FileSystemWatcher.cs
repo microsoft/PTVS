@@ -70,7 +70,7 @@ namespace Microsoft.PythonTools.LanguageServerClient.FileWatcher {
                 if (!token.TryGetProperty("baseUri", out var baseUriToken) ||
                     !token.TryGetProperty("pattern", out var patternToken) ||
                     patternToken.ValueKind != JsonValueKind.String) {
-                    throw new JsonException("A relative glob pattern requires a base URI and a pattern.");
+                    return null;
                 }
 
                 string baseUriValue;
@@ -81,22 +81,20 @@ namespace Microsoft.PythonTools.LanguageServerClient.FileWatcher {
                     uriToken.ValueKind == JsonValueKind.String) {
                     baseUriValue = uriToken.GetString();
                 } else {
-                    throw new JsonException("A relative glob pattern requires an absolute base URI.");
+                    return null;
                 }
 
                 if (!Uri.TryCreate(baseUriValue, UriKind.Absolute, out var baseUri)) {
-                    throw new JsonException("A relative glob pattern requires an absolute base URI.");
+                    return null;
                 }
                 return CreatePattern(patternToken.GetString(), baseUri);
             }
 
-            throw new JsonException("Expected a glob string or relative pattern.");
+            return null;
         }
 
         private static GlobPattern CreatePattern(string pattern, Uri baseUri) =>
-            string.IsNullOrEmpty(pattern)
-                ? throw new JsonException("A glob pattern cannot be empty.")
-                : new GlobPattern(pattern, baseUri);
+            string.IsNullOrEmpty(pattern) ? null : new GlobPattern(pattern, baseUri);
 
         public override void Write(Utf8JsonWriter writer, GlobPattern value, JsonSerializerOptions options) =>
             throw new NotSupportedException();

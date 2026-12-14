@@ -48,15 +48,35 @@ namespace Microsoft.PythonTools.LanguageServerClient {
 
         internal void TrackDocumentMessage(JsonObject message) {
 #if DEV18_OR_LATER
-            var methodName = message?["method"]?.GetValue<string>();
-            var textDocument = message?["params"]?["textDocument"];
-            var uri = textDocument?["uri"]?.GetValue<string>();
-            var version = textDocument?["version"]?.GetValue<int?>();
+            if (message?["method"] is not JsonValue methodValue ||
+                !methodValue.TryGetValue<string>(out var methodName) ||
+                !IsDocumentLifecycleMethod(methodName) ||
+                message["params"] is not JsonObject parameters ||
+                parameters["textDocument"] is not JsonObject textDocument ||
+                textDocument["uri"] is not JsonValue uriValue ||
+                !uriValue.TryGetValue<string>(out var uri)) {
+                return;
+            }
+
+            int? version = textDocument["version"] is JsonValue versionValue &&
+                versionValue.TryGetValue<int>(out var parsedVersion)
+                ? parsedVersion
+                : null;
 #else
-            var methodName = message?.Value<string>("method");
-            var textDocument = message?["params"]?["textDocument"];
-            var uri = textDocument?["uri"]?.Value<string>();
-            var version = textDocument?["version"]?.Value<int?>();
+            var methodName = message?["method"]?.Type == JTokenType.String
+                ? message["method"].Value<string>()
+                : null;
+            if (!IsDocumentLifecycleMethod(methodName)) {
+                return;
+            }
+
+            var textDocument = (message?["params"] as JObject)?["textDocument"] as JObject;
+            var uri = textDocument?["uri"]?.Type == JTokenType.String
+                ? textDocument["uri"].Value<string>()
+                : null;
+            var version = textDocument?["version"]?.Type == JTokenType.Integer
+                ? textDocument["version"].Value<int?>()
+                : null;
 #endif
             UpdateDocumentState(methodName, uri, version, null);
         }
@@ -77,27 +97,31 @@ namespace Microsoft.PythonTools.LanguageServerClient {
             return sendRequest(methodParam);
         }
 
-        public async Task HandleNotificationAsync(string methodName, JsonDocument methodParam, Func<JsonDocument, Task> sendNotification) {
+        public Task HandleNotificationAsync(string methodName, JsonDocument methodParam, Func<JsonDocument, Task> sendNotification) {
             if (IsDocumentLifecycleMethod(methodName)) {
                 TrackDocumentSnapshot(methodName, methodParam);
-                await sendNotification(methodParam).ConfigureAwait(false);
-                return;
+                return sendNotification(methodParam);
             }
 
             if (string.Equals(methodName, WorkspaceApplyEditMethod, StringComparison.Ordinal)) {
-                using var normalized = NormalizeWorkspaceEdit(methodParam);
+                var normalized = NormalizeWorkspaceEdit(methodParam);
                 if (normalized != null) {
-                    await sendNotification(normalized).ConfigureAwait(false);
-                    return;
+                    try {
+                        // VS's middle-layer forwarder captures this document and reads and disposes it after HandleNotificationAsync completes.
+                        return sendNotification(normalized);
+                    } catch {
+                        normalized.Dispose();
+                        throw;
+                    }
                 }
             }
 
             if (string.Equals(methodName, PublishDiagnosticsMethod, StringComparison.Ordinal) &&
                 IsStaleDiagnostics(methodParam)) {
-                return;
+                return Task.CompletedTask;
             }
 
-            await sendNotification(methodParam).ConfigureAwait(false);
+            return sendNotification(methodParam);
         }
 
         private void TrackDocumentSnapshot(string methodName, JsonDocument methodParam) {

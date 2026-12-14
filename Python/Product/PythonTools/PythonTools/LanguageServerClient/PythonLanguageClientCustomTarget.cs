@@ -200,7 +200,13 @@ namespace Microsoft.PythonTools.LanguageServerClient {
             var watchedFilesReg = regParams.Registrations.FirstOrDefault(p => p.Method == "workspace/didChangeWatchedFiles");
 #if DEV18_OR_LATER
             if (watchedFilesReg?.RegisterOptions is JsonElement optionsObj && optionsObj.ValueKind == JsonValueKind.Object) {
-                var options = optionsObj.Deserialize<DidChangeWatchedFilesRegistrationOptions>(ProtocolJsonSerialization.Options);
+                DidChangeWatchedFilesRegistrationOptions options;
+                try {
+                    options = optionsObj.Deserialize<DidChangeWatchedFilesRegistrationOptions>(ProtocolJsonSerialization.Options);
+                } catch (JsonException ex) {
+                    Trace.TraceWarning("Unable to deserialize Pylance watched-files registration options: {0}", ex);
+                    return;
+                }
 #else
             if (watchedFilesReg?.RegisterOptions is JObject optionsObj) {
                 var options = optionsObj.ToObject<DidChangeWatchedFilesRegistrationOptions>();

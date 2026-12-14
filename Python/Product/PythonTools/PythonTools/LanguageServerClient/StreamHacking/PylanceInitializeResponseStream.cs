@@ -149,9 +149,10 @@ namespace Microsoft.PythonTools.LanguageServerClient.StreamHacking {
             var headerEnd = FindHeaderEnd(frame);
             var contentLength = ParseContentLength(frame, headerEnd);
             var messageJson = Encoding.UTF8.GetString(frame, headerEnd + 4, contentLength);
-            var message = JsonNode.Parse(messageJson).AsObject();
-            var capabilities = message["result"]?["capabilities"] as JsonObject;
-            if (message["id"] == null || capabilities == null) {
+            if (JsonNode.Parse(messageJson) is not JsonObject message ||
+                message["id"] == null ||
+                message["result"] is not JsonObject result ||
+                result["capabilities"] is not JsonObject capabilities) {
                 return frame;
             }
 

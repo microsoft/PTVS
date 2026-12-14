@@ -61,6 +61,7 @@
         $(PackagesPath)System.Runtime.CompilerServices.Unsafe.6.1.2\lib\net462;
         $(PackagesPath)System.Threading.Tasks.Extensions.4.6.3\lib\net462;
         $(PackagesPath)System.IO.Pipelines.10.0.10\lib\net462;
+        $(PackagesPath)Microsoft.Bcl.AsyncInterfaces.10.0.10\lib\net462;
         $(PackagesPath)System.Text.Json.10.0.10\lib\net462;
         $(PackagesPath)System.Text.Encodings.Web.10.0.10\lib\net462;
         $(PackagesPath)Microsoft.VisualStudio.Interop.18.0.42421\lib\net472;
