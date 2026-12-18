@@ -276,6 +276,8 @@
     <CallTarget Targets="SetVsSDKEnvironmentVariables"/>
     <CallTarget Targets="CreateVsixContainer"/>
   </Target>
+  <!-- Supplies the VSIX package version (e.g. 18.0.26351.3) so each build's package version increases, matching PTVS's SWIX packages. -->
+  <Target Name="GetVsixVersion" Returns="$(FileVersion)" />
   <Target Name="_AddImportsToVsix" BeforeTargets="PrepareForBuild">
     <ItemGroup>
       <Content Include="@(XamlPropertyRule)" />
