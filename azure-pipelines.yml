@@ -159,6 +159,10 @@ extends:
     settings:
       networkIsolationPolicy: DefaultDeny
       skipBuildTagsForGitHubPullRequests: true
+      # CodeQL 3000 does not analyze refs/pull/* branches, and on GitHub fork PRs
+      # 1ES PT's Install Python 3.13 for CodeQL step gets HTTP 401 from the internal feed.
+      ${{ if eq(variables['Build.Reason'], 'PullRequest') }}:
+        disableCodeqlToolInstall: true
     sdl:
       eslint:
         # Guardian installs ESLint with the first npm on PATH. Select Node 24 so the SDL sources job doesn't
