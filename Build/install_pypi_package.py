@@ -254,7 +254,10 @@ def main():
         raise RuntimeError(f"No non-yanked releases of {package_name} were found in PIP_INDEX_URL.")
 
     if package_version == "latest":
-        selected_version = max(available_releases)
+        stable_releases = [version for version in available_releases if not version.is_prerelease]
+        if not stable_releases:
+            raise RuntimeError(f"No stable non-yanked releases of {package_name} were found in PIP_INDEX_URL.")
+        selected_version = max(stable_releases)
     else:
         selected_version = version_parser(package_version)
         if selected_version not in available_releases:
