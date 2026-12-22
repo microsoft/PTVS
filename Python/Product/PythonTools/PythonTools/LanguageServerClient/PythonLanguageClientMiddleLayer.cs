@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 #if DEV18_OR_LATER
 using System.Text.Json;
+using System.Text.Json.Nodes;
 #else
 using System.Globalization;
+using Newtonsoft.Json.Linq;
+using JsonObject = Newtonsoft.Json.Linq.JObject;
+using JsonArray = Newtonsoft.Json.Linq.JArray;
 #endif
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,7 +17,6 @@ using Microsoft.VisualStudio.LanguageServer.Client;
 using Microsoft.VisualStudio.LanguageServer.Protocol;
 using Microsoft.VisualStudio.Text;
 using Microsoft.VisualStudio.Utilities;
-using Newtonsoft.Json.Linq;
 
 namespace Microsoft.PythonTools.LanguageServerClient {
 #if !DEV18_OR_LATER
@@ -27,6 +29,7 @@ namespace Microsoft.PythonTools.LanguageServerClient {
         ILanguageClientMiddleLayer,
 #endif
         IPropertyOwner {
+        private const string SignatureHelpMethod = "textDocument/signatureHelp";
         private const string DidOpenMethod = "textDocument/didOpen";
         private const string DidChangeMethod = "textDocument/didChange";
         private const string DidCloseMethod = "textDocument/didClose";
@@ -43,23 +46,50 @@ namespace Microsoft.PythonTools.LanguageServerClient {
             Volatile.Write(ref _languagePreferences, languagePreferences ?? throw new ArgumentNullException(nameof(languagePreferences)));
         }
 
-        internal void TrackDocumentMessage(JObject message) {
-            var methodName = message?.Value<string>("method");
-            var textDocument = message?["params"]?["textDocument"];
-            var uri = textDocument?["uri"]?.Value<string>();
-            var version = textDocument?["version"]?.Value<int?>();
+        internal void TrackDocumentMessage(JsonObject message) {
+#if DEV18_OR_LATER
+            if (message?["method"] is not JsonValue methodValue ||
+                !methodValue.TryGetValue<string>(out var methodName) ||
+                !IsDocumentLifecycleMethod(methodName) ||
+                message["params"] is not JsonObject parameters ||
+                parameters["textDocument"] is not JsonObject textDocument ||
+                textDocument["uri"] is not JsonValue uriValue ||
+                !uriValue.TryGetValue<string>(out var uri)) {
+                return;
+            }
+
+            int? version = textDocument["version"] is JsonValue versionValue &&
+                versionValue.TryGetValue<int>(out var parsedVersion)
+                ? parsedVersion
+                : null;
+#else
+            var methodName = message?["method"]?.Type == JTokenType.String
+                ? message["method"].Value<string>()
+                : null;
+            if (!IsDocumentLifecycleMethod(methodName)) {
+                return;
+            }
+
+            var textDocument = (message?["params"] as JObject)?["textDocument"] as JObject;
+            var uri = textDocument?["uri"]?.Type == JTokenType.String
+                ? textDocument["uri"].Value<string>()
+                : null;
+            var version = textDocument?["version"]?.Type == JTokenType.Integer
+                ? textDocument["version"].Value<int?>()
+                : null;
+#endif
             UpdateDocumentState(methodName, uri, version, null);
         }
 
         public bool CanHandle(string methodName) =>
-            string.Equals(methodName, Methods.TextDocumentSignatureHelpName, StringComparison.Ordinal) ||
+            string.Equals(methodName, SignatureHelpMethod, StringComparison.Ordinal) ||
             string.Equals(methodName, PublishDiagnosticsMethod, StringComparison.Ordinal) ||
             string.Equals(methodName, WorkspaceApplyEditMethod, StringComparison.Ordinal) ||
             IsDocumentLifecycleMethod(methodName);
 
 #if DEV18_OR_LATER
         public Task<JsonDocument> HandleRequestAsync(string methodName, JsonDocument methodParam, Func<JsonDocument, Task<JsonDocument>> sendRequest) {
-            if (string.Equals(methodName, Methods.TextDocumentSignatureHelpName, StringComparison.Ordinal) &&
+            if (string.Equals(methodName, SignatureHelpMethod, StringComparison.Ordinal) &&
                 ShouldSuppressAutomaticSignatureHelp(methodParam)) {
                 return Task.FromResult<JsonDocument>(null);
             }
@@ -76,7 +106,13 @@ namespace Microsoft.PythonTools.LanguageServerClient {
             if (string.Equals(methodName, WorkspaceApplyEditMethod, StringComparison.Ordinal)) {
                 var normalized = NormalizeWorkspaceEdit(methodParam);
                 if (normalized != null) {
-                    return sendNotification(normalized);
+                    try {
+                        // VS's middle-layer forwarder captures this document and reads and disposes it after HandleNotificationAsync completes.
+                        return sendNotification(normalized);
+                    } catch {
+                        normalized.Dispose();
+                        throw;
+                    }
                 }
             }
 
@@ -130,14 +166,8 @@ namespace Microsoft.PythonTools.LanguageServerClient {
                 return null;
             }
 
-            try {
-                var request = JObject.Parse(methodParam.RootElement.GetRawText());
-                return NormalizeWorkspaceEdit(request)
-                    ? JsonDocument.Parse(request.ToString(Newtonsoft.Json.Formatting.None))
-                    : null;
-            } catch (Newtonsoft.Json.JsonException) {
-                return null;
-            }
+            var request = JsonNode.Parse(methodParam.RootElement.GetRawText()).AsObject();
+            return NormalizeWorkspaceEdit(request) ? JsonSerializer.SerializeToDocument(request) : null;
         }
 
         private bool ShouldSuppressAutomaticSignatureHelp(JsonDocument methodParam) {
@@ -166,7 +196,7 @@ namespace Microsoft.PythonTools.LanguageServerClient {
         }
 #else
         public Task<JToken> HandleRequestAsync(string methodName, JToken methodParam, Func<JToken, Task<JToken>> sendRequest) {
-            if (string.Equals(methodName, Methods.TextDocumentSignatureHelpName, StringComparison.Ordinal) &&
+            if (string.Equals(methodName, SignatureHelpMethod, StringComparison.Ordinal) &&
                 ShouldSuppressAutomaticSignatureHelp(methodParam)) {
                 return Task.FromResult<JToken>(JValue.CreateNull());
             }
@@ -189,7 +219,10 @@ namespace Microsoft.PythonTools.LanguageServerClient {
             }
 
             if (string.Equals(methodName, PublishDiagnosticsMethod, StringComparison.Ordinal) &&
-                IsStaleDiagnostics(methodParam)) {
+                methodParam is JObject diagnostics &&
+                diagnostics["uri"]?.Type == JTokenType.String &&
+                diagnostics["version"]?.Type == JTokenType.Integer &&
+                IsStaleDiagnostics(diagnostics["uri"].Value<string>(), diagnostics["version"].Value<int>())) {
                 return Task.CompletedTask;
             }
 
@@ -206,47 +239,19 @@ namespace Microsoft.PythonTools.LanguageServerClient {
             var version = textDocument["version"]?.Type == JTokenType.Integer
                 ? textDocument["version"].Value<int?>()
                 : null;
-            UpdateDocumentState(
-                methodName,
-                textDocument["uri"].Value<string>(),
-                version,
-                GetCurrentTextBuffer()
-            );
-        }
-
-        private bool IsStaleDiagnostics(JToken methodParam) {
-            if (!(methodParam is JObject diagnostics) ||
-                diagnostics["uri"]?.Type != JTokenType.String ||
-                diagnostics["version"]?.Type != JTokenType.Integer) {
-                return false;
-            }
-
-            return IsStaleDiagnostics(
-                diagnostics["uri"].Value<string>(),
-                diagnostics["version"].Value<int>()
-            );
+            UpdateDocumentState(methodName, textDocument["uri"].Value<string>(), version, GetCurrentTextBuffer());
         }
 
         private bool ShouldSuppressAutomaticSignatureHelp(JToken methodParam) {
             var languagePreferences = Volatile.Read(ref _languagePreferences);
-            if (languagePreferences == null || languagePreferences.AutoListParams) {
-                return false;
-            }
-
-            if (!(methodParam is JObject request) ||
+            if (languagePreferences == null || languagePreferences.AutoListParams ||
+                !(methodParam is JObject request) ||
                 !(request["context"] is JObject context) ||
                 context["triggerKind"]?.Type != JTokenType.Integer ||
                 context["isRetrigger"]?.Type != JTokenType.Boolean ||
                 context["isRetrigger"].Value<bool>() ||
-                (context["activeSignatureHelp"] != null && context["activeSignatureHelp"].Type != JTokenType.Null)) {
-                return false;
-            }
-
-            if (!int.TryParse(
-                context["triggerKind"].ToString(),
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture,
-                out var triggerKind)) {
+                (context["activeSignatureHelp"] != null && context["activeSignatureHelp"].Type != JTokenType.Null) ||
+                !int.TryParse(context["triggerKind"].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var triggerKind)) {
                 return false;
             }
 
@@ -305,16 +310,22 @@ namespace Microsoft.PythonTools.LanguageServerClient {
             }
         }
 
-        private bool NormalizeWorkspaceEdit(JObject request) {
+        private bool NormalizeWorkspaceEdit(JsonObject request) {
             // Versioned documentChanges are resolved by the VS broker against their matching snapshot.
-            if (!(request["edit"]?["changes"] is JObject changes)) {
+            if (!(request["edit"]?["changes"] is JsonObject changes)) {
                 return false;
             }
 
             var changed = false;
+#if DEV18_OR_LATER
+            foreach (var documentChanges in changes) {
+                if (documentChanges.Value is JsonArray edits &&
+                    TryGetDocumentSnapshot(documentChanges.Key, out var snapshot)) {
+#else
             foreach (var documentChanges in changes.Properties()) {
-                if (documentChanges.Value is JArray edits &&
+                if (documentChanges.Value is JsonArray edits &&
                     TryGetDocumentSnapshot(documentChanges.Name, out var snapshot)) {
+#endif
                     changed |= NormalizeTextEdits(edits, snapshot);
                 }
             }
@@ -336,32 +347,38 @@ namespace Microsoft.PythonTools.LanguageServerClient {
             }
         }
 
-        private static bool NormalizeTextEdits(JArray edits, ITextSnapshot snapshot) {
+        private static bool NormalizeTextEdits(JsonArray edits, ITextSnapshot snapshot) {
             var changed = false;
-            foreach (var edit in edits.OfType<JObject>()) {
-                if (!(edit["range"] is JObject range)) {
+            foreach (var edit in edits) {
+                if (edit is not JsonObject editObject || editObject["range"] is not JsonObject range) {
                     continue;
                 }
 
-                changed |= NormalizePosition(range["start"] as JObject, snapshot);
-                changed |= NormalizePosition(range["end"] as JObject, snapshot);
+                changed |= NormalizePosition(range["start"] as JsonObject, snapshot);
+                changed |= NormalizePosition(range["end"] as JsonObject, snapshot);
             }
 
             return changed;
         }
 
-        private static bool NormalizePosition(JObject position, ITextSnapshot snapshot) {
-            if (position?["line"]?.Type != JTokenType.Integer ||
-                position["character"]?.Type != JTokenType.Integer) {
+        private static bool NormalizePosition(JsonObject position, ITextSnapshot snapshot) {
+#if DEV18_OR_LATER
+            if (position?["line"] is not JsonValue line || !line.TryGetValue<int>(out var lineNumber) ||
+                position["character"] is not JsonValue characterValue || !characterValue.TryGetValue<int>(out var character)) {
                 return false;
             }
-
+#else
+            if (position?["line"]?.Type != JTokenType.Integer || position["character"]?.Type != JTokenType.Integer) {
+                return false;
+            }
             var lineNumber = position["line"].Value<int>();
+            var character = position["character"].Value<int>();
+#endif
+
             if (lineNumber < 0 || lineNumber >= snapshot.LineCount) {
                 return false;
             }
 
-            var character = position["character"].Value<int>();
             var lineLength = snapshot.GetLineFromLineNumber(lineNumber).Length;
             if (character < 0 || character <= lineLength) {
                 return false;
